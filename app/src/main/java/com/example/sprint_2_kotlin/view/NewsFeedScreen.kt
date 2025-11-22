@@ -1,5 +1,8 @@
 package com.example.sprint_2_kotlin.view
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,7 +18,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -25,6 +27,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
 import com.example.sprint_2_kotlin.model.data.NewsItem
+import com.example.sprint_2_kotlin.model.data.Category
 import com.example.sprint_2_kotlin.viewmodel.NewsFeedViewModel
 import com.google.accompanist.swiperefresh.SwipeRefresh
 import com.google.accompanist.swiperefresh.rememberSwipeRefreshState
@@ -38,39 +41,19 @@ fun NewsFeedScreen(
     viewModel: NewsFeedViewModel = viewModel(),
     modifier: Modifier = Modifier
 ) {
-    // ============================================
-    // NEW: States for caching and loading
-    // ============================================
     val newsItems by viewModel.newsItems.collectAsState()
     val isLoading by viewModel.isLoading.collectAsState()
     val isRefreshing by viewModel.isRefreshing.collectAsState()
     val cacheStatus by viewModel.cacheStatus.collectAsState()
+    val categories by viewModel.categories.collectAsState()
+    val selectedCategory by viewModel.selectedCategory.collectAsState()
 
-    // Existing states
-    var selectedCategory by remember { mutableStateOf("All") }
+    // ✅ NEW: Connection restored state
+    val connectionRestored by viewModel.connectionRestored.collectAsState()
+
     var searchQuery by remember { mutableStateOf("") }
 
     Scaffold(
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color.White)
-            ) {
-                // NEW: Cache status in header
-                FeedHeader(cacheStatus = cacheStatus)
-
-                SearchBar(
-                    query = searchQuery,
-                    onQueryChange = { searchQuery = it }
-                )
-
-                CategoryTabs(
-                    selectedCategory = selectedCategory,
-                    onCategorySelected = { selectedCategory = it }
-                )
-            }
-        },
         bottomBar = {
             BottomNavigationBar(
                 onNavigateToGuide = onNavigateToGuide,
@@ -78,107 +61,324 @@ fun NewsFeedScreen(
             )
         }
     ) { paddingValues ->
-        // ============================================
-        // NEW: SwipeRefresh wrapper for pull-to-refresh
-        // ============================================
-        SwipeRefresh(
-            state = rememberSwipeRefreshState(isRefreshing),
-            onRefresh = { viewModel.refreshNewsFeed() }, // NEW: Pull-to-refresh
-            modifier = Modifier.padding(paddingValues)
-        ) {
-            if (isLoading && newsItems.isEmpty()) {
-                // NEW: Loading state for first load
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+        Box(modifier = Modifier.padding(paddingValues)) {
+            SwipeRefresh(
+                state = rememberSwipeRefreshState(isRefreshing),
+                onRefresh = { viewModel.refreshNewsFeed() }
+            ) {
+                if (isLoading && newsItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
                     ) {
-                        CircularProgressIndicator()
-                        Text(
-                            "Loading news...",
-                            color = Color(0xFF666666),
-                            fontSize = 14.sp
-                        )
-                    }
-                }
-            } else if (newsItems.isEmpty() && !isLoading) {
-                // NEW: Empty state
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Info,
-                            contentDescription = "No news",
-                            modifier = Modifier.size(64.dp),
-                            tint = Color(0xFFAAAAAA)
-                        )
-                        Text(
-                            "No news available",
-                            fontSize = 16.sp,
-                            color = Color(0xFF666666)
-                        )
-                        Button(
-                            onClick = { viewModel.refreshNewsFeed() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Color(0xFF1A1A1A)
-                            )
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, "Refresh")
-                            Spacer(Modifier.width(8.dp))
-                            Text("Refresh")
+                            CircularProgressIndicator()
+                            Text(
+                                "Loading news...",
+                                color = Color(0xFF666666),
+                                fontSize = 14.sp
+                            )
                         }
                     }
-                }
-            } else {
-                // Existing news list
-                LazyColumn(
-                    modifier = modifier
-                        .fillMaxSize()
-                        .background(Color(0xFFF5F5F5)),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
-                ) {
-                    item {
-                        MisinformationAlert()
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-
-                    items(newsItems, key = { it.news_item_id }) { item ->
-                        NewsCard(
-                            item = item,
-                            onClick = { onNewsItemClick(item.news_item_id) }
-                        )
-                        Spacer(modifier = Modifier.height(16.dp))
-                    }
-
-                    // NEW: Cache info footer
-                    if (newsItems.isNotEmpty()) {
-                        item {
+                } else if (newsItems.isEmpty() && !isLoading) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Info,
+                                contentDescription = "No news",
+                                modifier = Modifier.size(64.dp),
+                                tint = Color(0xFFAAAAAA)
+                            )
                             Text(
-                                text = "📦 Using cached data for faster loading",
-                                fontSize = 12.sp,
-                                color = Color(0xFF999999),
+                                text = if (selectedCategory != null) {
+                                    "No news in ${selectedCategory?.name} category"
+                                } else {
+                                    "No news available"
+                                },
+                                fontSize = 16.sp,
+                                color = Color(0xFF666666)
+                            )
+                            Button(
+                                onClick = { viewModel.refreshNewsFeed() },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1A1A1A)
+                                )
+                            ) {
+                                Icon(Icons.Default.Refresh, "Refresh")
+                                Spacer(Modifier.width(8.dp))
+                                Text("Refresh")
+                            }
+                        }
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = modifier
+                            .fillMaxSize()
+                            .background(Color(0xFFF5F5F5))
+                    ) {
+                        // HEADER (DENTRO DEL SCROLL)
+                        item {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 16.dp)
-                            )
+                                    .background(Color.White)
+                            ) {
+                                FeedHeader(cacheStatus = cacheStatus)
+                                SearchBar(
+                                    query = searchQuery,
+                                    onQueryChange = { searchQuery = it }
+                                )
+                                CategoryTabsFromSupabase(
+                                    categories = categories,
+                                    selectedCategory = selectedCategory,
+                                    onCategorySelected = { category ->
+                                        viewModel.selectCategory(category)
+                                    },
+                                    onClearFilter = {
+                                        viewModel.clearCategoryFilter()
+                                    }
+                                )
+                            }
+                        }
+
+                        // MISINFORMATION ALERT
+                        item {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 12.dp)
+                            ) {
+                                MisinformationAlert()
+                            }
+                        }
+
+                        // FILTER INFO
+                        if (selectedCategory != null) {
+                            item {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                                ) {
+                                    FilterInfoCard(
+                                        categoryName = selectedCategory!!.name,
+                                        itemCount = newsItems.size,
+                                        onClearFilter = { viewModel.clearCategoryFilter() }
+                                    )
+                                }
+                            }
+                        }
+
+                        // NEWS ITEMS
+                        items(newsItems, key = { it.news_item_id }) { item ->
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            ) {
+                                NewsCard(
+                                    item = item,
+                                    categories = categories,
+                                    onClick = { onNewsItemClick(item.news_item_id) }
+                                )
+                            }
+                        }
+
+                        // CACHE INFO FOOTER
+                        if (newsItems.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "📦 Using cached data for faster loading",
+                                    fontSize = 12.sp,
+                                    color = Color(0xFF999999),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 16.dp)
+                                )
+                            }
                         }
                     }
                 }
+            }
+
+            // ============================================
+            // ✅ NEW: CONNECTION RESTORED BANNER
+            // ============================================
+            AnimatedVisibility(
+                visible = connectionRestored,
+                enter = slideInVertically(initialOffsetY = { -it }),
+                exit = slideOutVertically(targetOffsetY = { -it }),
+                modifier = Modifier.align(Alignment.TopCenter)
+            ) {
+                ConnectionRestoredBanner(
+                    onDismiss = { viewModel.dismissConnectionRestored() }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * ✅ NEW: Connection Restored Banner (Green)
+ *
+ * Shows when internet connection is restored
+ * Auto-hides after 3 seconds
+ */
+@Composable
+fun ConnectionRestoredBanner(
+    onDismiss: () -> Unit = {}
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        shape = RoundedCornerShape(12.dp),
+        color = Color(0xFF4CAF50),
+        shadowElevation = 8.dp
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CheckCircle,
+                    contentDescription = "Connection restored",
+                    tint = Color.White,
+                    modifier = Modifier.size(24.dp)
+                )
+                Spacer(Modifier.width(12.dp))
+                Column {
+                    Text(
+                        text = "Connection restored",
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Refreshing news...",
+                        color = Color.White.copy(alpha = 0.9f),
+                        fontSize = 12.sp
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Dismiss",
+                    tint = Color.White,
+                    modifier = Modifier.size(20.dp)
+                )
             }
         }
     }
 }
 
 @Composable
-fun FeedHeader(cacheStatus: String = "") { // NEW: cacheStatus parameter
+fun CategoryTabsFromSupabase(
+    categories: List<Category>,
+    selectedCategory: Category?,
+    onCategorySelected: (Category) -> Unit,
+    onClearFilter: () -> Unit
+) {
+    LazyRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item {
+            CategoryChip(
+                text = "All",
+                selected = selectedCategory == null,
+                onClick = onClearFilter
+            )
+        }
+
+        items(categories) { category ->
+            CategoryChip(
+                text = category.name,
+                selected = selectedCategory?.category_id == category.category_id,
+                onClick = { onCategorySelected(category) }
+            )
+        }
+    }
+}
+
+@Composable
+fun FilterInfoCard(
+    categoryName: String,
+    itemCount: Int,
+    onClearFilter: () -> Unit
+) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFFE3F2FD))
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.weight(1f)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FilterList,
+                    contentDescription = "Filter",
+                    tint = Color(0xFF1976D2),
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(
+                        text = "Filtered by: $categoryName",
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color(0xFF1976D2),
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "$itemCount ${if (itemCount == 1) "article" else "articles"} found",
+                        fontSize = 11.sp,
+                        color = Color(0xFF1976D2)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onClearFilter,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "Clear filter",
+                    tint = Color(0xFF1976D2),
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun FeedHeader(cacheStatus: String = "") {
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -202,7 +402,6 @@ fun FeedHeader(cacheStatus: String = "") { // NEW: cacheStatus parameter
                     color = Color(0xFF1A1A1A)
                 )
             }
-            // NEW: Cache status display
             if (cacheStatus.isNotEmpty()) {
                 Text(
                     text = cacheStatus,
@@ -214,7 +413,7 @@ fun FeedHeader(cacheStatus: String = "") { // NEW: cacheStatus parameter
         }
 
         Box {
-            IconButton(onClick = { /* TODO */ }) {
+            IconButton(onClick = { }) {
                 Icon(
                     imageVector = Icons.Outlined.Notifications,
                     contentDescription = "Notifications",
@@ -297,7 +496,7 @@ fun SearchBar(query: String, onQueryChange: (String) -> Unit) {
         Spacer(Modifier.width(8.dp))
 
         IconButton(
-            onClick = { /* TODO: Filter */ },
+            onClick = { },
             modifier = Modifier
                 .size(48.dp)
                 .background(Color(0xFFF0F0F0), RoundedCornerShape(12.dp))
@@ -306,26 +505,6 @@ fun SearchBar(query: String, onQueryChange: (String) -> Unit) {
                 imageVector = Icons.Default.FilterList,
                 contentDescription = "Filter",
                 tint = Color(0xFF1A1A1A)
-            )
-        }
-    }
-}
-
-@Composable
-fun CategoryTabs(selectedCategory: String, onCategorySelected: (String) -> Unit) {
-    val categories = listOf("All", "Tech", "Politics", "Health", "Security")
-
-    LazyRow(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        items(categories) { category ->
-            CategoryChip(
-                text = category,
-                selected = category == selectedCategory,
-                onClick = { onCategorySelected(category) }
             )
         }
     }
@@ -384,7 +563,7 @@ fun MisinformationAlert() {
             }
         }
         TextButton(
-            onClick = { /* TODO */ },
+            onClick = { },
             modifier = Modifier.padding(start = 52.dp, bottom = 8.dp)
         ) {
             Text("View details", color = Color(0xFF8B4513), fontSize = 13.sp)
@@ -395,8 +574,13 @@ fun MisinformationAlert() {
 @Composable
 fun NewsCard(
     item: NewsItem,
+    categories: List<Category>,
     onClick: () -> Unit
 ) {
+    val itemCategory = categories.find { it.category_id == item.category_id }
+    val categoryName = itemCategory?.name ?: "General"
+    val categoryColor = getCategoryColorDynamic(item.category_id)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -426,10 +610,10 @@ fun NewsCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = getCategoryColor(item.category_id)
+                        color = categoryColor
                     ) {
                         Text(
-                            text = getCategoryName(item.category_id),
+                            text = categoryName,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                             color = Color.White,
                             fontSize = 12.sp,
@@ -583,24 +767,16 @@ fun IconWithText(icon: androidx.compose.ui.graphics.vector.ImageVector, text: St
     }
 }
 
-fun getCategoryName(categoryId: Int): String {
-    return when (categoryId) {
-        1 -> "Technology"
-        2 -> "Politics"
-        3 -> "Health"
-        4 -> "Security"
-        5 -> "Science"
-        else -> "General"
-    }
-}
-
-fun getCategoryColor(categoryId: Int): Color {
+fun getCategoryColorDynamic(categoryId: Int): Color {
     return when (categoryId) {
         1 -> Color(0xFF2196F3)
         2 -> Color(0xFFE91E63)
         3 -> Color(0xFF4CAF50)
         4 -> Color(0xFFFF5722)
         5 -> Color(0xFF9C27B0)
+        6 -> Color(0xFF00BCD4)
+        7 -> Color(0xFFFF9800)
+        8 -> Color(0xFF607D8B)
         else -> Color(0xFF757575)
     }
 }
@@ -608,7 +784,7 @@ fun getCategoryColor(categoryId: Int): Color {
 fun getReliabilityColor(score: Double): Color {
     return when {
         score >= 0.8 -> Color(0xFF4CAF50)
-        score >= 0.6 -> Color(0xFFFFC107)
+        score >= 0.6 -> Color(0xFFC107)
         else -> Color(0xFFE53935)
     }
 }
@@ -626,7 +802,7 @@ fun BottomNavigationBar(
             icon = { Icon(Icons.Filled.Home, contentDescription = "Home") },
             label = { Text("Home", fontSize = 12.sp) },
             selected = true,
-            onClick = { /* Already on Home */ }
+            onClick = { }
         )
         NavigationBarItem(
             icon = { Icon(Icons.Outlined.MenuBook, contentDescription = "Guide") },
@@ -642,3 +818,15 @@ fun BottomNavigationBar(
         )
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+

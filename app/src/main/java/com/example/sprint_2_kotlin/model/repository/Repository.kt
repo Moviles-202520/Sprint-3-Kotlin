@@ -1,5 +1,6 @@
 package com.example.sprint_2_kotlin.model.repository
 
+import android.content.ContentValues
 import android.content.Context
 import android.util.Log
 import com.example.sprint_2_kotlin.model.data.*
@@ -139,8 +140,9 @@ class Repository(private val context: Context,private val daocomment: CommentDao
         comment: String,
         rating: Double,
         completed: Boolean
-    ): Any {
-        return if (networkMonitor.isConnected.value){ try {
+    ): Int {
+         if (networkMonitor.isConnected.value){
+             try {
 
             val user = client.auth.currentUserOrNull()!!.id
             val response = client
@@ -162,19 +164,27 @@ class Repository(private val context: Context,private val daocomment: CommentDao
                 true
             )
 
-            client.from("rating_items").insert(listOf(datos)) {}
-        } catch (e: Exception) {
-            daocomment.insert(PendingComment(newsItemId = newsItemId, userProfileId = 0, commentText = comment, reliabilityScore = rating))
+            val answer = client.from("rating_items").insert(listOf(datos)) {}
+                 updateReliabilityScore(newsItemId,rating)
+             return 0
+            } catch (e: Exception) {
+
+                 Log.w(TAG,"Error en la espera")
             e.printStackTrace()
-        } }else{
+             return 1  }
+
+         }else{
          daocomment.insert(PendingComment(newsItemId = newsItemId, userProfileId = 0, commentText = comment, reliabilityScore = rating))
+             Log.w(TAG,"Se activo el encolamiento")
+             return 2
 
         }
     }
     // Function that uploads the comments that have been uploaded without internet connection
-    suspend fun syncPendingComments() {
+    suspend fun syncPendingComments(): Int  {
 
     try {
+        Log.w(TAG,"sincronizando")
 
         val user = client.auth.currentUserOrNull()!!.id
         val response = client
@@ -196,33 +206,68 @@ class Repository(private val context: Context,private val daocomment: CommentDao
                 val scaledValue = comment.reliabilityScore * 100
                 val truncatedValue = kotlin.math.floor(scaledValue)
                 val ratingf = truncatedValue / 100
+                val newsItemId = comment.newsItemId
 
                 val datos = RatingItem(
-                    comment.newsItemId,
+                    newsItemId,
                     userProfileIdActual,
                     ratingf,
                     comment.commentText,
                     true
                 )
 
-                client.from("rating_items").insert(listOf(datos)) {}
+                val answer = client.from("rating_items").insert(listOf(datos)) {}
+
+                val newsItem = getNewsItemById(newsItemId)
+                val totalRatings = newsItem.total_ratings
+                val averagereliabilityscore = newsItem.average_reliability_score
+                val newtotalRatings = totalRatings + 1
+                val newAverage = (totalRatings*averagereliabilityscore + ratingf)/newtotalRatings
+                val scaledValue1 = newAverage * 100
+                val truncatedValue1 = kotlin.math.floor(scaledValue1)
+                val newAveragerounded = truncatedValue1 / 100
+                val response = client.from("news_items")
+                    .update({set("total_ratings", newtotalRatings);set("average_reliability_score", newAveragerounded)})
+                    {filter { eq("news_item_id",newsItemId) }}
+
+
+
 
 
                 daocomment.delete(comment)
+
             } catch (_: Exception) {
                 // Si falla, sigue pendiente
+                daocomment.delete(comment)
+                return 0
             }
         }
 
     } catch (_: Exception) {
+        return 2
 
     }
+     return 1
 
     }
-
-    suspend fun updateComment(): Any {
+   //===================================================
+    // Function to update average reliability score
+    //===============================================
+    suspend fun updateReliabilityScore(NewsItemId: Int, rating: Double): Any {
         return try {
-            // TODO: Implement
+            val newsItem = getNewsItemById(NewsItemId)
+            val totalRatings = newsItem.total_ratings
+            val averagereliabilityscore = newsItem.average_reliability_score
+            val newtotalRatings = totalRatings + 1
+            val newAverage = (totalRatings*averagereliabilityscore + rating)/newtotalRatings
+            val scaledValue = newAverage * 100
+            val truncatedValue = kotlin.math.floor(scaledValue)
+            val newAveragerounded = truncatedValue / 100
+            val response = client.from("news_items")
+                .update({set("total_ratings", newtotalRatings);set("average_reliability_score", newAveragerounded)})
+                {filter { eq("news_item_id",NewsItemId) }}
+            clearCache()
+
         } catch (e: Exception) {
             e.printStackTrace()
         }
@@ -333,106 +378,230 @@ class Repository(private val context: Context,private val daocomment: CommentDao
         Log.d(TAG, "Expired cache items deleted")
     }
 
-    // ============================================
-    // BUSINESS QUESTION #4: RATING DISTRIBUTION
-    // ============================================
+// ============================================
+// BUSINESS QUESTION #4: RATING DISTRIBUTION (SUPABASE REAL)
+// ============================================
 
     suspend fun getRatingDistributionByCategory(): Result<RatingDistributionData> {
         return withContext(Dispatchers.IO) {
             try {
-                val mockDistributions = getMockDistributionData()
-                Log.d(TAG, "Rating distribution loaded: ${mockDistributions.distributions.size} categories")
-                Result.success(mockDistributions)
+                Log.d(TAG, "Fetching real rating distribution from Supabase...")
+
+                // 1. Obtener todas las categorías
+                val categories = getCategories()
+                if (categories.isEmpty()) {
+                    Log.w(TAG, "No categories found in database")
+                    return@withContext Result.failure(Exception("No categories found"))
+                }
+
+                // 2. Para cada categoría, calcular su distribución
+                val distributions = mutableListOf<CategoryRatingDistribution>()
+
+                for (category in categories) {
+                    val distribution = calculateCategoryDistribution(category)
+                    if (distribution != null) {
+                        distributions.add(distribution)
+                        Log.d(TAG, "Processed category: ${category.name} with ${distribution.ratingCount} ratings")
+                    }
+                }
+
+                if (distributions.isEmpty()) {
+                    Log.w(TAG, "No ratings found in database")
+                    return@withContext Result.failure(Exception("No ratings data available"))
+                }
+
+                // 3. Calcular estadísticas globales
+                val statistics = calculateGlobalStatistics(distributions)
+
+                val result = RatingDistributionData(distributions, statistics)
+                Log.d(TAG, "Rating distribution loaded successfully: ${distributions.size} categories, ${statistics.totalRatings} total ratings")
+
+                Result.success(result)
             } catch (e: Exception) {
-                Log.e(TAG, "Error loading rating distribution", e)
+                Log.e(TAG, "Error loading rating distribution from Supabase", e)
                 Result.failure(e)
             }
         }
     }
 
-    private fun getMockDistributionData(): RatingDistributionData {
-        val distributions = listOf(
+    /**
+     * Calcula la distribución de ratings para una categoría específica
+     */
+    private suspend fun calculateCategoryDistribution(category: Category): CategoryRatingDistribution? {
+        return try {
+            // 1. Obtener todas las noticias de esta categoría
+            val newsItems = client.postgrest["news_items"].select {
+                filter {
+                    eq("category_id", category.category_id)
+                }
+            }.decodeList<NewsItem>()
+
+            if (newsItems.isEmpty()) {
+                Log.d(TAG, "No news items found for category: ${category.name}")
+                return null
+            }
+
+            // 2. Obtener todos los ratings de estas noticias
+            val newsItemIds = newsItems.map { it.news_item_id }
+            val allRatings = mutableListOf<RatingItem>()
+
+            // Supabase tiene límite en queries IN, así que hacemos por lotes si es necesario
+            newsItemIds.chunked(100).forEach { batch ->
+                val ratings = client.postgrest["rating_items"].select {
+                    filter {
+                        isIn("news_item_id", batch)
+                    }
+                }.decodeList<RatingItem>()
+                allRatings.addAll(ratings)
+            }
+
+            if (allRatings.isEmpty()) {
+                Log.d(TAG, "No ratings found for category: ${category.name}")
+                return null
+            }
+
+            // 3. Calcular estadísticas
+            val avgReliability = allRatings.map { it.assigned_reliability_score }.average()
+            val ratingCount = allRatings.size
+
+            // 4. Calcular distribución por rangos
+            val range0_20 = allRatings.count { it.assigned_reliability_score <= 0.20 }
+            val range21_40 = allRatings.count { it.assigned_reliability_score in 0.21..0.40 }
+            val range41_60 = allRatings.count { it.assigned_reliability_score in 0.41..0.60 }
+            val range61_80 = allRatings.count { it.assigned_reliability_score in 0.61..0.80 }
+            val range81_100 = allRatings.count { it.assigned_reliability_score in 0.81..1.0 }
+
             CategoryRatingDistribution(
-                category = "Technology",
-                avgVeracityRating = 4.2,
-                avgPoliticalBiasRating = 5.0,
-                ratingCount = 245,
-                veracity1Star = 8,
-                veracity2Star = 12,
-                veracity3Star = 45,
-                veracity4Star = 98,
-                veracity5Star = 82,
-                biasLeftCount = 35,
-                biasCenterCount = 180,
-                biasRightCount = 30
-            ),
-            CategoryRatingDistribution(
-                category = "Politics",
-                avgVeracityRating = 2.8,
-                avgPoliticalBiasRating = -25.0,
-                ratingCount = 312,
-                veracity1Star = 45,
-                veracity2Star = 78,
-                veracity3Star = 112,
-                veracity4Star = 52,
-                veracity5Star = 25,
-                biasLeftCount = 145,
-                biasCenterCount = 98,
-                biasRightCount = 69
-            ),
-            CategoryRatingDistribution(
-                category = "Health",
-                avgVeracityRating = 3.9,
-                avgPoliticalBiasRating = 2.0,
-                ratingCount = 189,
-                veracity1Star = 12,
-                veracity2Star = 18,
-                veracity3Star = 34,
-                veracity4Star = 78,
-                veracity5Star = 47,
-                biasLeftCount = 42,
-                biasCenterCount = 125,
-                biasRightCount = 22
-            ),
-            CategoryRatingDistribution(
-                category = "Security",
-                avgVeracityRating = 3.5,
-                avgPoliticalBiasRating = 15.0,
-                ratingCount = 156,
-                veracity1Star = 18,
-                veracity2Star = 25,
-                veracity3Star = 52,
-                veracity4Star = 42,
-                veracity5Star = 19,
-                biasLeftCount = 28,
-                biasCenterCount = 95,
-                biasRightCount = 33
-            ),
-            CategoryRatingDistribution(
-                category = "Sports",
-                avgVeracityRating = 4.5,
-                avgPoliticalBiasRating = 0.0,
-                ratingCount = 98,
-                veracity1Star = 3,
-                veracity2Star = 5,
-                veracity3Star = 12,
-                veracity4Star = 38,
-                veracity5Star = 40,
-                biasLeftCount = 18,
-                biasCenterCount = 68,
-                biasRightCount = 12
+                categoryId = category.category_id,
+                category = category.name,
+                avgReliabilityScore = avgReliability,
+                ratingCount = ratingCount,
+                range0_20 = range0_20,
+                range21_40 = range21_40,
+                range41_60 = range41_60,
+                range61_80 = range61_80,
+                range81_100 = range81_100
             )
-        )
 
-        val statistics = RatingStatistics(
-            totalRatings = distributions.sumOf { it.ratingCount },
-            avgVeracity = distributions.map { it.avgVeracityRating }.average(),
-            avgBias = distributions.map { it.avgPoliticalBiasRating }.average(),
-            mostRatedCategory = distributions.maxByOrNull { it.ratingCount }?.category ?: "N/A",
-            mostCredibleCategory = distributions.maxByOrNull { it.avgVeracityRating }?.category ?: "N/A",
-            mostBiasedCategory = distributions.maxByOrNull { kotlin.math.abs(it.avgPoliticalBiasRating) }?.category ?: "N/A"
-        )
-
-        return RatingDistributionData(distributions, statistics)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error calculating distribution for category: ${category.name}", e)
+            null
+        }
     }
+
+    /**
+     * Calcula estadísticas globales a partir de las distribuciones por categoría
+     */
+    private fun calculateGlobalStatistics(distributions: List<CategoryRatingDistribution>): RatingStatistics {
+        val totalRatings = distributions.sumOf { it.ratingCount }
+        val avgReliability = if (distributions.isNotEmpty()) {
+            // Promedio ponderado por número de ratings
+            val weightedSum = distributions.sumOf { it.avgReliabilityScore * it.ratingCount }
+            weightedSum / totalRatings
+        } else {
+            0.0
+        }
+
+        val mostRatedCategory = distributions.maxByOrNull { it.ratingCount }?.category ?: "N/A"
+        val mostReliableCategory = distributions.maxByOrNull { it.avgReliabilityScore }?.category ?: "N/A"
+        val leastReliableCategory = distributions.minByOrNull { it.avgReliabilityScore }?.category ?: "N/A"
+
+        return RatingStatistics(
+            totalRatings = totalRatings,
+            avgReliability = avgReliability,
+            mostRatedCategory = mostRatedCategory,
+            mostReliableCategory = mostReliableCategory,
+            leastReliableCategory = leastReliableCategory
+        )
+    }
+    // ============================================
+// CATEGORY FILTERING FUNCTIONS
+// ============================================
+
+    /**
+     * Fetch all categories from Supabase
+     */
+    suspend fun getCategories(): List<Category> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "Fetching categories from Supabase...")
+            val response = client.postgrest["categories"].select()
+            val categories = response.decodeList<Category>()
+            Log.d(TAG, "Categories loaded: ${categories.size}")
+            categories
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading categories", e)
+            emptyList()
+        }
+    }
+
+    /**
+     * Fetch news items filtered by category
+     */
+    suspend fun getNewsItemsByCategory(
+        categoryId: Int,
+        pageSize: Int = 20,
+        startRow: Int = 0
+    ): List<NewsItem> = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "Fetching news items for category: $categoryId")
+            val response = client.postgrest["news_items"].select {
+                filter {
+                    eq("category_id", categoryId)
+                }
+                range(startRow.toLong(), (startRow + pageSize - 1).toLong())
+            }
+            val items = response.decodeList<NewsItem>()
+            Log.d(TAG, "News items loaded for category $categoryId: ${items.size}")
+            items
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading news items for category $categoryId", e)
+            emptyList()
+        }
+    }
+
+    /**
+     * Load news feed with optional category filter (cached version)
+     */
+    suspend fun loadNewsFeedWithFilter(
+        categoryId: Int? = null,
+        forceRefresh: Boolean = false,
+        pageSize: Int = 20,
+        startRow: Int = 0
+    ) = withContext(Dispatchers.IO) {
+        try {
+            Log.d(TAG, "loadNewsFeedWithFilter - categoryId: $categoryId, forceRefresh: $forceRefresh")
+
+            if (!forceRefresh && shouldUseCachedData()) {
+                Log.d(TAG, "Using cached data (cache is fresh)")
+                return@withContext
+            }
+
+            Log.d(TAG, "Fetching fresh data from Supabase...")
+
+            val freshNewsItems = if (categoryId != null) {
+                getNewsItemsByCategory(categoryId, pageSize, startRow)
+            } else {
+                getNewsItems(pageSize, startRow)
+            }
+
+            if (freshNewsItems.isEmpty()) {
+                Log.w(TAG, "No data received from Supabase")
+                return@withContext
+            }
+
+            if (forceRefresh) {
+                newsItemDao.deleteAllNewsItems()
+                Log.d(TAG, "Cache cleared due to force refresh")
+            }
+
+            val entities = freshNewsItems.map { it.toEntity() }
+            newsItemDao.insertAllNewsItems(entities)
+
+            Log.d(TAG, "Successfully cached ${entities.size} news items from Supabase")
+
+        } catch (e: Exception) {
+            Log.e(TAG, "Error loading news feed with filter", e)
+        }
+}
+
 }
